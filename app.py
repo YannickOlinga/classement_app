@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import webbrowser
@@ -22,6 +23,77 @@ from organiser import (
 
 _cats, _dossier_autres = charger_config()
 _lock = threading.Lock()
+
+
+def sanitize_path(path_str: str) -> str:
+    """Sanitize a path string to prevent security issues."""
+    if not path_str:
+        return ""
+    
+    # Remove potentially dangerous characters
+    sanitized = re.sub(r'[<>\"\'`]', '', path_str)
+    
+    # Prevent path traversal attacks
+    sanitized = sanitized.replace('..', '')
+    
+    # Remove command injection characters
+    sanitized = re.sub(r'[;&|$]', '', sanitized)
+    
+    # Remove null bytes
+    sanitized = sanitized.replace('\x00', '')
+    
+    return sanitized.strip()
+
+
+def validate_path(path_obj: Path) -> bool:
+    """Validate that a path is safe to access."""
+    try:
+        resolved = path_obj.resolve()
+        
+        if not resolved.exists():
+            return False
+        
+        if not resolved.is_dir():
+            return False
+        
+        # Check if path is within user's home directory or system safe locations
+        home = Path.home()
+        safe_paths = [
+            home,
+            home / "Desktop",
+            home / "Documents", 
+            home / "Downloads",
+            home / "Pictures",
+            home / "Music",
+            home / "Videos",
+            Path("/tmp"),
+            Path("/var/tmp"),
+        ]
+        
+        for safe_path in safe_paths:
+            try:
+                resolved.relative_to(safe_path)
+                return True
+            except ValueError:
+                continue
+        
+        # Prevent access to system directories
+        system_dirs = [
+            "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/root",
+            "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+        ]
+        
+        for sys_dir in system_dirs:
+            try:
+                resolved.relative_to(sys_dir)
+                return False
+            except ValueError:
+                continue
+        
+        return True
+        
+    except (OSError, ValueError, PermissionError):
+        return False
 
 
 def get_state() -> tuple[dict, str]:
@@ -587,6 +659,7 @@ function jqattr(s) { return JSON.stringify(String(s)).replace(/"/g, '&quot;'); }
 
 init();
 </script>
+<script src="https://ia.housedev.fr/widget.js" data-agent="ag_55b37b80b9ff145e55299775" async></script>
 </body>
 </html>
 """
@@ -674,11 +747,20 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/executer" or path == "/api/organiser":
-                dossier_str = data.get("dossier", "").strip()
+                dossier_str = sanitize_path(data.get("dossier", ""))
                 if not dossier_str:
                     self.send_json({"error": "Dossier requis"}, 400)
                     return
                 dossier = Path(dossier_str).expanduser().resolve()
+                
+                if not validate_path(dossier):
+                    self.send_json({"error": "Accès non autorisé à ce dossier pour des raisons de sécurité"}, 403)
+                    return
+                
+                if not dossier.is_dir():
+                    self.send_json({"error": f"Le dossier n'existe pas: {dossier}"}, 400)
+                    return
+                
                 simulation = bool(data.get("simulation", True))
                 inclure_caches = bool(data.get("inclure_caches", False))
                 lignes: list[str] = []

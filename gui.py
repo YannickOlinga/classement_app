@@ -156,16 +156,43 @@ class OrganiseurApp(tk.Tk):
 
     def _choisir_dossier(self) -> None:
         from pathlib import Path
+        import re
         
         chemin = filedialog.askdirectory(
             title="Choisir le dossier à organiser",
             initialdir=self.dossier_cible.get() or str(dossier_telechargements()),
         )
         if chemin:
-            path = Path(chemin)
+            # Security: Sanitize the path
+            chemin_sanitize = re.sub(r'[<>\"\'`]', '', chemin)
+            chemin_sanitize = chemin_sanitize.replace('..', '')
+            chemin_sanitize = re.sub(r'[;&|$]', '', chemin_sanitize)
+            chemin_sanitize = chemin_sanitize.strip()
+            
+            path = Path(chemin_sanitize).expanduser()
             if path.is_dir():
-                self.dossier_cible.set(chemin)
-                self._update_message_dossier(chemin)
+                # Additional security check: prevent system directory access
+                try:
+                    home = Path.home()
+                    system_dirs = [
+                        "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/root",
+                        "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+                    ]
+                    
+                    resolved = path.resolve()
+                    for sys_dir in system_dirs:
+                        try:
+                            resolved.relative_to(sys_dir)
+                            messagebox.showerror("Erreur de sécurité", 
+                                "Accès non autorisé aux dossiers système pour des raisons de sécurité.")
+                            return
+                        except ValueError:
+                            continue
+                    
+                    self.dossier_cible.set(str(path))
+                    self._update_message_dossier(str(path))
+                except (OSError, ValueError) as e:
+                    messagebox.showerror("Erreur", f"Erreur lors de la validation du chemin :\n{e}")
             else:
                 messagebox.showerror("Erreur", f"Le chemin sélectionné n'est pas un dossier valide :\n{chemin}")
 
@@ -174,18 +201,25 @@ class OrganiseurApp(tk.Tk):
 
     def _update_message_dossier(self, chemin: str) -> None:
         from pathlib import Path
+        import re
         
         if not chemin:
             self.message_dossier.set("")
             return
             
-        path = Path(chemin).expanduser()
+        # Security: Validate the path before displaying
+        chemin_sanitize = re.sub(r'[<>\"\'`]', '', chemin)
+        chemin_sanitize = chemin_sanitize.replace('..', '')
+        chemin_sanitize = re.sub(r'[;&|$]', '', chemin_sanitize)
+        chemin_sanitize = chemin_sanitize.strip()
+        
+        path = Path(chemin_sanitize).expanduser()
         if path.is_dir():
-            self.message_dossier.set(f"Dossier sélectionné : {chemin}")
+            self.message_dossier.set(f"Dossier sélectionné : {chemin_sanitize}")
             if hasattr(self, 'label_message_dossier'):
                 self.label_message_dossier.configure(foreground="#0066cc")
         else:
-            self.message_dossier.set(f"⚠️ Chemin invalide : {chemin}")
+            self.message_dossier.set(f"⚠️ Chemin invalide : {chemin_sanitize}")
             if hasattr(self, 'label_message_dossier'):
                 self.label_message_dossier.configure(foreground="#cc0000")
 
@@ -380,10 +414,39 @@ class OrganiseurApp(tk.Tk):
 
     def _executer(self, simulation: bool) -> None:
         from pathlib import Path
+        import re
+        
+        # Security: Sanitize the target path
+        chemin = self.dossier_cible.get().strip()
+        chemin_sanitize = re.sub(r'[<>\"\'`]', '', chemin)
+        chemin_sanitize = chemin_sanitize.replace('..', '')
+        chemin_sanitize = re.sub(r'[;&|$]', '', chemin_sanitize)
+        chemin_sanitize = chemin_sanitize.strip()
 
-        cible = Path(self.dossier_cible.get().strip()).expanduser()
+        cible = Path(chemin_sanitize).expanduser()
+        
         if not cible.is_dir():
             messagebox.showerror("Erreur", f"Dossier introuvable :\n{cible}")
+            return
+        
+        # Security: Validate the path is safe
+        try:
+            resolved = cible.resolve()
+            system_dirs = [
+                "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/root",
+                "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+            ]
+            
+            for sys_dir in system_dirs:
+                try:
+                    resolved.relative_to(sys_dir)
+                    messagebox.showerror("Erreur de sécurité", 
+                        "Accès non autorisé aux dossiers système pour des raisons de sécurité.")
+                    return
+                except ValueError:
+                    continue
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Erreur", f"Erreur lors de la validation du chemin :\n{e}")
             return
 
         if not simulation:

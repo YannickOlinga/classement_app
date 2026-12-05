@@ -96,6 +96,53 @@ DEFAULT_CATEGORIES: dict[str, str] = {
 DEFAULT_AUTRES = "Autres"
 
 
+# Fichiers système : toujours ignorés, même avec l'option « fichiers cachés ».
+NOMS_SYSTEME: frozenset[str] = frozenset({
+    # macOS
+    ".ds_store", ".localized", ".apdisk", ".volumeicon.icns", "icon\r",
+    ".spotlight-v100", ".trashes", ".fseventsd", ".temporaryitems",
+    ".documentrevisions-v100", ".com.apple.timemachine.donotpresent",
+    # Windows
+    "thumbs.db", "ehthumbs.db", "ehthumbs_vista.db", "desktop.ini",
+    "$recycle.bin", "system volume information", "pagefile.sys",
+    "hiberfil.sys", "swapfile.sys", "ntuser.dat",
+    # Linux
+    ".directory", ".trash", ".trash-1000",
+})
+
+PREFIXES_SYSTEME: tuple[str, ...] = (
+    "._",       # métadonnées AppleDouble (macOS)
+    "~$",       # fichiers de verrouillage Microsoft Office
+    ".~lock.",  # fichiers de verrouillage LibreOffice
+    ".nfs",     # fichiers temporaires NFS
+)
+
+EXTENSIONS_SYSTEME: frozenset[str] = frozenset({
+    ".sys", ".dll", ".drv", ".dylib", ".so", ".lnk",
+    ".tmp", ".temp", ".swp", ".swo",
+    # téléchargements en cours : les déplacer casserait le téléchargement
+    ".crdownload", ".part", ".partial", ".download", ".opdownload",
+})
+
+
+def est_fichier_systeme(chemin: Path) -> bool:
+    nom = chemin.name.lower()
+    if nom in NOMS_SYSTEME:
+        return True
+    if nom.startswith(PREFIXES_SYSTEME):
+        return True
+    if chemin.suffix.lower() in EXTENSIONS_SYSTEME:
+        return True
+    try:
+        st = chemin.lstat()
+    except OSError:
+        return False
+    # Windows : attribut « système »
+    if getattr(st, "st_file_attributes", 0) & 0x4:
+        return True
+    return False
+
+
 def normaliser_extension(ext: str) -> str:
     ext = ext.strip().lower()
     if not ext:
@@ -188,6 +235,11 @@ def organiser(
 
         if not entree.is_file():
             ignores += 1
+            continue
+
+        if est_fichier_systeme(entree):
+            ignores += 1
+            log(f"  ⊘ Fichier système ignoré : {entree.name}")
             continue
 
         if not inclure_caches and entree.name.startswith("."):

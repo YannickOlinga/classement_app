@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -25,6 +26,98 @@ from organiser import (
 )
 
 app = FastAPI(title="Organiseur API", version="1.0.0")
+
+
+def sanitize_path(path_str: str) -> str:
+    """Sanitize a path string to prevent security issues.
+    
+    Args:
+        path_str: The path string to sanitize
+        
+    Returns:
+        Sanitized path string
+    """
+    if not path_str:
+        return ""
+    
+    # Remove potentially dangerous characters
+    sanitized = re.sub(r'[<>\"\'`]', '', path_str)
+    
+    # Prevent path traversal attacks
+    sanitized = sanitized.replace('..', '')
+    
+    # Remove command injection characters
+    sanitized = re.sub(r'[;&|$]', '', sanitized)
+    
+    # Remove null bytes
+    sanitized = sanitized.replace('\x00', '')
+    
+    return sanitized.strip()
+
+
+def validate_path(path_obj: Path) -> bool:
+    """Validate that a path is safe to access.
+    
+    Args:
+        path_obj: Path object to validate
+        
+    Returns:
+        True if path is safe, False otherwise
+    """
+    try:
+        # Resolve to absolute path
+        resolved = path_obj.resolve()
+        
+        # Check if path exists
+        if not resolved.exists():
+            return False
+        
+        # Check if it's a directory
+        if not resolved.is_dir():
+            return False
+        
+        # Check if path is within user's home directory or system safe locations
+        # This prevents access to system directories
+        home = Path.home()
+        safe_paths = [
+            home,
+            home / "Desktop",
+            home / "Documents", 
+            home / "Downloads",
+            home / "Pictures",
+            home / "Music",
+            home / "Videos",
+            Path("/tmp"),
+            Path("/var/tmp"),
+        ]
+        
+        # Check if resolved path is within safe locations
+        for safe_path in safe_paths:
+            try:
+                resolved.relative_to(safe_path)
+                return True
+            except ValueError:
+                continue
+        
+        # Additional check: prevent access to system directories
+        system_dirs = [
+            "/System", "/bin", "/sbin", "/usr", "/etc", "/var", "/root",
+            "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+        ]
+        
+        for sys_dir in system_dirs:
+            try:
+                resolved.relative_to(sys_dir)
+                return False  # Path is in system directory
+            except ValueError:
+                continue
+        
+        # If not in known safe paths but not in system paths, allow with caution
+        # This allows custom paths while blocking system directories
+        return True
+        
+    except (OSError, ValueError, PermissionError) as e:
+        return False
 
 # Enable CORS for React frontend
 app.add_middleware(
@@ -92,8 +185,17 @@ async def apply_organiser(body: Optional[dict[str, Any]] = None) -> dict[str, An
         if not body or "dossier" not in body or not body["dossier"]:
             raise ValueError("Dossier requis dans la requête")
         
-        dossier_str = body["dossier"].strip()
+        # Security: Sanitize the input path
+        dossier_str = sanitize_path(body["dossier"])
+        
+        if not dossier_str:
+            raise ValueError("Chemin de dossier invalide")
+        
+        # Security: Validate the path
         dossier = Path(dossier_str).expanduser().resolve()
+        
+        if not validate_path(dossier):
+            raise ValueError("Accès non autorisé à ce dossier pour des raisons de sécurité")
         
         if not dossier.is_dir():
             raise ValueError(f"Le dossier n'existe pas: {dossier}")
@@ -107,6 +209,10 @@ async def apply_organiser(body: Optional[dict[str, Any]] = None) -> dict[str, An
             "dossier": str(dossier),
             "config": build_config_payload(cats, autres),
         }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=f"Permission refusée: {str(e)}")
     except Exception as e:
         import traceback
         error_detail = f"{str(e)}\n{traceback.format_exc()}"
